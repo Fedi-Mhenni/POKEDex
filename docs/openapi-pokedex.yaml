@@ -1,0 +1,572 @@
+openapi: 3.0.3
+info:
+  title: Pokédex Team API
+  version: 1.0.0
+  description: >
+    Contrat de l'API du Pokédex full-stack sécurisé.
+    Le JWT est gardé dans un cookie HttpOnly (ADR 2). Les actions qui modifient
+    exigent aussi l'en-tête X-CSRF-Token. Le jeton est renvoyé dans la réponse de
+    POST /auth/connexion et de GET /moi (champ csrfToken) ; le navigateur le garde en mémoire. Toutes les erreurs ont le même format (ADR 4).
+    Limitation de débit : 100 demandes par minute et par adresse IP sur toute l'API,
+    5 par minute sur la connexion. Au-delà : 429 avec l'en-tête Retry-After.
+servers:
+  - url: http://localhost:3000
+    description: Développement local
+tags:
+  - name: Comptes
+  - name: Catalogue
+  - name: Captures
+  - name: Flux
+  - name: Historique
+
+
+paths:
+  /auth/inscription:
+    post:
+      tags: [Comptes]
+      summary: Créer un compte (rôle dresseur)
+      description: Réservé aux visiteurs. Le rôle est toujours « dresseur ».
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Inscription' }
+      responses:
+        '201':
+          description: Compte créé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Utilisateur' }
+        '403': { $ref: '#/components/responses/Interdit' }
+        '409': { $ref: '#/components/responses/Conflit' }
+        '422': { $ref: '#/components/responses/Validation' }
+        '429': { $ref: '#/components/responses/TropDeDemandes' }
+
+
+  /auth/connexion:
+    post:
+      tags: [Comptes]
+      summary: Se connecter
+      description: >
+        Renvoie le JWT dans un cookie HttpOnly. En cas d'échec, le message est
+        toujours « E-mail ou mot de passe incorrect ».
+        Limite : 5 essais par minute et par adresse IP, sinon 429.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Connexion' }
+      responses:
+        '200':
+          description: Connecté (cookie posé)
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              description: Cookie HttpOnly, Secure, SameSite contenant le JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '422': { $ref: '#/components/responses/Validation' }
+        '429': { $ref: '#/components/responses/TropDeDemandes' }
+
+
+  /auth/deconnexion:
+    post:
+      tags: [Comptes]
+      summary: Se déconnecter
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Déconnecté (cookie supprimé) }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+
+
+  /moi:
+    get:
+      tags: [Comptes]
+      summary: Voir mon profil
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: Mon profil et mon jeton anti-CSRF
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+    delete:
+      tags: [Comptes]
+      summary: Supprimer mon compte
+      description: >
+        Supprime mes données personnelles et mes captures de PostgreSQL.
+        Dans l'historique, les lignes qui me concernent deviennent anonymes.
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Compte supprimé }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+
+
+  /pokemons:
+    get:
+      tags: [Catalogue]
+      summary: Lister le catalogue (public)
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limite' }
+        - name: recherche
+          in: query
+          description: Partie du nom du Pokémon
+          schema: { type: string, maxLength: 50 }
+        - name: type
+          in: query
+          schema: { type: string, maxLength: 30 }
+      responses:
+        '200':
+          description: Page de Pokémon
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PagePokemons' }
+        '422': { $ref: '#/components/responses/Validation' }
+    post:
+      tags: [Catalogue]
+      summary: Ajouter un Pokémon au catalogue (administrateur)
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PokemonCreation' }
+      responses:
+        '201':
+          description: Pokémon créé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pokemon' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+        '409': { $ref: '#/components/responses/Conflit' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+
+  /pokemons/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Catalogue]
+      summary: Voir un Pokémon (public)
+      responses:
+        '200':
+          description: Le Pokémon
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pokemon' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+    patch:
+      tags: [Catalogue]
+      summary: Modifier un Pokémon (administrateur)
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PokemonModification' }
+      responses:
+        '200':
+          description: Pokémon modifié
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pokemon' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '422': { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Catalogue]
+      summary: Supprimer un Pokémon du catalogue (administrateur)
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Pokémon supprimé }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409': { $ref: '#/components/responses/Conflit' }
+
+
+  /captures:
+    get:
+      tags: [Captures]
+      summary: Lister mes captures (dresseur)
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limite' }
+      responses:
+        '200':
+          description: Page de mes captures
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PageCaptures' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+    post:
+      tags: [Captures]
+      summary: Ajouter une capture à ma collection (dresseur)
+      description: >
+        Écrit la capture et un événement « à copier » dans PostgreSQL en une
+        seule transaction, puis envoie l'événement capture.ajoutee dans le flux.
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CaptureCreation' }
+      responses:
+        '201':
+          description: Capture créée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capture' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+
+  /captures/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    patch:
+      tags: [Captures]
+      summary: Modifier une capture (la mienne, ou n'importe laquelle pour l'administrateur)
+      description: >
+        Un dresseur qui vise la capture d'un autre reçoit un 404, identique à
+        celui d'une capture qui n'existe pas. Une action de l'administrateur
+        est notée dans l'historique.
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CaptureModification' }
+      responses:
+        '200':
+          description: Capture modifiée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capture' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '422': { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Captures]
+      summary: Retirer une capture (la mienne, ou n'importe laquelle pour l'administrateur)
+      security: [{ cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Capture retirée }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+
+  /admin/captures:
+    get:
+      tags: [Captures]
+      summary: Lister toutes les captures (administrateur)
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limite' }
+        - name: utilisateurId
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Page de captures
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PageCaptures' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+
+
+  /flux:
+    get:
+      tags: [Flux]
+      summary: Écouter le flux en direct (SSE)
+      description: >
+        Connexion qui reste ouverte (text/event-stream). Événements :
+        capture.ajoutee, capture.retiree, ping. Chaque événement porte un
+        numéro (id) pour reprendre sans doublon après une coupure.
+        La note privée n'est jamais envoyée.
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: Flux d'événements
+          content:
+            text/event-stream:
+              schema: { $ref: '#/components/schemas/EvenementFlux' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+
+
+  /historique:
+    get:
+      tags: [Historique]
+      summary: Consulter l'historique des actions (administrateur)
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limite' }
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [ajout, modification, suppression, connexion_reussie, connexion_refusee, acces_refuse]
+        - name: utilisateurId
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: du
+          in: query
+          schema: { type: string, format: date-time }
+        - name: au
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Page d'événements
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PageHistorique' }
+        '401': { $ref: '#/components/responses/NonAuthentifie' }
+        '403': { $ref: '#/components/responses/Interdit' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: jwt
+      description: JWT dans un cookie HttpOnly, Secure, SameSite.
+
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limite:
+      name: limite
+      in: query
+      description: Éléments par page (50 par défaut, 100 au maximum)
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: Jeton anti-CSRF, exigé pour toute action qui modifie.
+      schema: { type: string }
+
+
+  responses:
+    NonAuthentifie:
+      description: 401, la personne n'est pas connectée (ou le JWT est invalide).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Erreur' }
+    Interdit:
+      description: 403, connecté, mais le rôle ne suffit pas.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Erreur' }
+    Introuvable:
+      description: 404, la ressource n'existe pas (ou n'est pas accessible à cette personne).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Erreur' }
+    Conflit:
+      description: 409, conflit avec l'état actuel des données.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Erreur' }
+    TropDeDemandes:
+      description: 429, trop de demandes. Réessayer après le délai indiqué.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+          description: Secondes à attendre avant de réessayer
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Erreur' }
+    Validation:
+      description: 422, les données envoyées sont invalides.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Erreur' }
+
+
+  schemas:
+    Erreur:
+      type: object
+      required: [erreur]
+      properties:
+        erreur:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string, example: CAPTURE_INTROUVABLE }
+            message: { type: string, example: Capture introuvable. }
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  champ: { type: string, example: motDePasse }
+                  message: { type: string, example: 8 caractères minimum }
+            requestId: { type: string, example: a1b2c3 }
+
+
+    Inscription:
+      type: object
+      required: [email, pseudo, motDePasse]
+      properties:
+        email: { type: string, format: email }
+        pseudo: { type: string, minLength: 2, maxLength: 30 }
+        motDePasse: { type: string, format: password, minLength: 8, maxLength: 72 }
+    Connexion:
+      type: object
+      required: [email, motDePasse]
+      properties:
+        email: { type: string, format: email }
+        motDePasse: { type: string, format: password }
+    Session:
+      description: Profil de la personne connectée, avec son jeton anti-CSRF.
+      allOf:
+        - $ref: '#/components/schemas/Utilisateur'
+        - type: object
+          required: [csrfToken]
+          properties:
+            csrfToken:
+              type: string
+              description: À renvoyer dans l'en-tête X-CSRF-Token pour toute action qui modifie.
+    Utilisateur:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        pseudo: { type: string }
+        role: { type: string, enum: [dresseur, administrateur] }
+        creeLe: { type: string, format: date-time }
+
+
+    Pokemon:
+      type: object
+      properties:
+        id: { type: integer }
+        nom: { type: string }
+        type: { type: string }
+        image: { type: string, format: uri }
+    PokemonCreation:
+      type: object
+      required: [nom, type]
+      properties:
+        nom: { type: string, minLength: 1, maxLength: 50 }
+        type: { type: string, maxLength: 30 }
+        image: { type: string, format: uri }
+    PokemonModification:
+      type: object
+      properties:
+        nom: { type: string, minLength: 1, maxLength: 50 }
+        type: { type: string, maxLength: 30 }
+        image: { type: string, format: uri }
+
+
+    Capture:
+      type: object
+      properties:
+        id: { type: integer }
+        utilisateurId: { type: integer }
+        pokemon: { $ref: '#/components/schemas/Pokemon' }
+        note: { type: string, nullable: true }
+        captureLe: { type: string, format: date-time }
+    CaptureCreation:
+      type: object
+      required: [pokemonId]
+      properties:
+        pokemonId: { type: integer, minimum: 1 }
+        note: { type: string, maxLength: 500 }
+    CaptureModification:
+      type: object
+      properties:
+        note: { type: string, maxLength: 500 }
+
+
+    EvenementJournal:
+      type: object
+      properties:
+        id: { type: integer }
+        type:
+          type: string
+          enum: [ajout, modification, suppression, connexion_reussie, connexion_refusee, acces_refuse]
+        utilisateurId:
+          type: integer
+          nullable: true
+          description: Vide si la personne est inconnue ou si le compte a été supprimé.
+        date: { type: string, format: date-time }
+        details: { type: object, additionalProperties: true }
+
+
+    EvenementFlux:
+      type: object
+      description: Événement SSE (le champ « event » porte le nom).
+      properties:
+        id: { type: integer }
+        event: { type: string, enum: [capture.ajoutee, capture.retiree, ping] }
+        data:
+          type: object
+          description: >
+            capture.ajoutee : numéro, pseudo, Pokémon (numéro, nom), date.
+            capture.retiree : numéro de la capture. ping : vide.
+
+
+    PagePokemons:
+      type: object
+      properties:
+        donnees:
+          type: array
+          items: { $ref: '#/components/schemas/Pokemon' }
+        page: { type: integer }
+        limite: { type: integer }
+        total: { type: integer }
+    PageCaptures:
+      type: object
+      properties:
+        donnees:
+          type: array
+          items: { $ref: '#/components/schemas/Capture' }
+        page: { type: integer }
+        limite: { type: integer }
+        total: { type: integer }
+    PageHistorique:
+      type: object
+      properties:
+        donnees:
+          type: array
+          items: { $ref: '#/components/schemas/EvenementJournal' }
+        page: { type: integer }
+        limite: { type: integer }
+        total: { type: integer }
+
+
+
