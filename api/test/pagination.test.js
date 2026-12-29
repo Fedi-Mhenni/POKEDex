@@ -16,3 +16,8 @@ test('limite au-dessus de 100 : invalide', () => {
   const resultat = lirePagination({ limite: '500' });
   assert.strictEqual(resultat, null);
 }); 
+
+test('100 est accepté, 101 est refusé', () => {
+  assert.deepStrictEqual(lirePagination({ limite: '100' }), { page: 1, limite: 100, offset: 0 });
+  assert.strictEqual(lirePagination({ limite: '101' }), null);
+});
